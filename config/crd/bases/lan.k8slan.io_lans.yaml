@@ -45,6 +45,12 @@ spec:
               defaultVxlanDev:
                 description: default VxLAN device name if not spcified in vxlanDevMap
                 type: string
+              localOnly:
+                default: false
+                description: |-
+                  if true, no VxLAN interface is created or attached, all attachments of this LAN must be on the same worker;
+                  the LAN MTU is 9978 in this case.
+                type: boolean
               ns:
                 description: linux namespace name where LAN bridge, vxlan interfaces
                   live in
@@ -55,11 +61,12 @@ spec:
                   type: string
                 type: array
               vni:
-                description: VxLAN VNI
+                description: VxLAN VNI, required unless localOnly is true
                 format: int32
                 type: integer
               vxlan:
-                description: LAN VxLAN interface name
+                description: LAN VxLAN interface name, required unless localOnly is
+                  true
                 type: string
               vxlanDevMap:
                 additionalProperties:
@@ -68,7 +75,8 @@ spec:
                   used as the LAN VxLAN interface's device
                 type: object
               vxlanGrp:
-                description: VxLAN multicast group address
+                description: VxLAN multicast group address, required unless localOnly
+                  is true
                 type: string
               vxlanPort:
                 description: VxLAN UDP port
@@ -78,10 +86,11 @@ spec:
             - bridge
             - ns
             - spokes
-            - vni
-            - vxlan
-            - vxlanGrp
             type: object
+            x-kubernetes-validations:
+            - message: vxlan, vni and vxlanGrp are required unless localOnly is true
+              rule: (has(self.localOnly) && self.localOnly) || (has(self.vxlan) &&
+                has(self.vni) && has(self.vxlanGrp))
           status:
             description: status defines the observed state of LAN
             properties:

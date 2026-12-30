@@ -51,20 +51,25 @@ func Ensure(macName, vethName string, lan *v1beta1.LANSpec, hostname, macvtapMod
 		return -1, fmt.Errorf("failed to bring lo up in ns, %w", err)
 	}
 
-	//get underly link name
-	vxDevName := lan.DefaultVxDev
-	if _, ok := lan.VxDevMap[hostname]; ok {
-		vxDevName = lan.VxDevMap[hostname]
-	}
-
-	//check it exists
 	var vxDevLink netlink.Link
-	vxDevLink, err = netlink.LinkByName(vxDevName)
-	if err != nil {
-		return -1, fmt.Errorf("vxlan dev %v not found, %w", vxDevName, err)
+	var mtu int
+	if lan.LocalOnly {
+		mtu = v1beta1.LocalOnlyMTU
+	} else {
+		//get underly link name
+		vxDevName := lan.DefaultVxDev
+		if _, ok := lan.VxDevMap[hostname]; ok {
+			vxDevName = lan.VxDevMap[hostname]
+		}
+
+		//check it exists
+		vxDevLink, err = netlink.LinkByName(vxDevName)
+		if err != nil {
+			return -1, fmt.Errorf("vxlan dev %v not found, %w", vxDevName, err)
+		}
+		mtu = vxDevLink.Attrs().MTU - maxVxLANEncapOverhead
 	}
 	needToAdd := false
-	mtu := vxDevLink.Attrs().MTU - maxVxLANEncapOverhead
 	err = lanNS.Do(func(hostNs ns.NetNS) error {
 		//bridge
 		var br netlink.Link
@@ -94,51 +99,72 @@ func Ensure(macName, vethName string, lan *v1beta1.LANSpec, hostname, macvtapMod
 			}
 			br, _ = netlink.LinkByName(*lan.BridgeName)
 		}
-		//vxlan
-		var vxLink netlink.Link
 		needToAdd = false
-		grpSpec := netip.MustParseAddr(*lan.VxLANGrp)
-
-		vxLink, err = netlink.LinkByName(*lan.VxLANName)
-		if err != nil {
-			needToAdd = true
-		} else {
-			if vxLink.Type() != "vxlan" {
-				return fmt.Errorf("interface %v already exists but not a vxlink", lan.VxLANName)
-			} else {
-				//check vxlink config
-				vx := vxLink.(*netlink.Vxlan)
-				if grpSpec.Compare(netip.MustParseAddr(vx.Group.String())) != 0 {
-					log.Error(fmt.Errorf("existing vxlan interface has a different group addr: %v", vx.Group.String()), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
-					needToAdd = true
-
+		if lan.LocalOnly {
+			//no vxlan in a local only LAN; make sure bridge has the right MTU and
+			//remove any stale vxlan interface attached to it
+			if br.Attrs().MTU != mtu {
+				if err := netlink.LinkSetMTU(br, mtu); err != nil {
+					return fmt.Errorf("failed to set bridge %v mtu to %d, %w", *lan.BridgeName, mtu, err)
 				}
-				if vx.VxlanId != int(*lan.VNI) {
-					// err = fmt.Errorf("existing vxlan interface has a different vni: %v", vx.VxlanId)
-					log.Error(fmt.Errorf("existing vxlan interface has a different vni: %v", vx.VxlanId), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
-					needToAdd = true
+			}
+			links, lerr := netlink.LinkList()
+			if lerr != nil {
+				return fmt.Errorf("failed to list interfaces, %w", lerr)
+			}
+			for _, l := range links {
+				if l.Type() == "vxlan" && l.Attrs().MasterIndex == br.Attrs().Index {
+					if derr := netlink.LinkDel(l); derr != nil {
+						return fmt.Errorf("failed to remove stale vxlan interface %v, %w", l.Attrs().Name, derr)
+					}
 				}
-				if vx.VtepDevIndex != vxDevLink.Attrs().Index {
-					// err = fmt.Errorf("existing vxlan interface has a different dev index: %v", vx.VtepDevIndex)
-					log.Error(fmt.Errorf("existing vxlan interface has a different dev index: %v", vx.VtepDevIndex), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
-					needToAdd = true
-				}
-				if vx.Port != int(*lan.VxPort) {
-					log.Error(fmt.Errorf("existing vxlan interface has a different port: %v", vx.Port), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
-					needToAdd = true
-				}
-
 			}
 		}
+		if !lan.LocalOnly {
+			var vxLink netlink.Link
+			grpSpec := netip.MustParseAddr(*lan.VxLANGrp)
 
-		if needToAdd {
-			LinkDelete(*lan.VxLANName)
+			vxLink, err = netlink.LinkByName(*lan.VxLANName)
+			if err != nil {
+				needToAdd = true
+			} else {
+				if vxLink.Type() != "vxlan" {
+					return fmt.Errorf("interface %v already exists but not a vxlink", lan.VxLANName)
+				} else {
+					//check vxlink config
+					vx := vxLink.(*netlink.Vxlan)
+					if grpSpec.Compare(netip.MustParseAddr(vx.Group.String())) != 0 {
+						log.Error(fmt.Errorf("existing vxlan interface has a different group addr: %v", vx.Group.String()), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
+						needToAdd = true
 
-			// vxLink, err = CreateVXLANIF(lan, vxDevLink.Attrs().Index, mtu, int(*lan.VxPort))
-			// if err != nil {
-			// 	return fmt.Errorf("failed to create vxlan interface, %w", err)
-			// }
+					}
+					if vx.VxlanId != int(*lan.VNI) {
+						// err = fmt.Errorf("existing vxlan interface has a different vni: %v", vx.VxlanId)
+						log.Error(fmt.Errorf("existing vxlan interface has a different vni: %v", vx.VxlanId), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
+						needToAdd = true
+					}
+					if vx.VtepDevIndex != vxDevLink.Attrs().Index {
+						// err = fmt.Errorf("existing vxlan interface has a different dev index: %v", vx.VtepDevIndex)
+						log.Error(fmt.Errorf("existing vxlan interface has a different dev index: %v", vx.VtepDevIndex), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
+						needToAdd = true
+					}
+					if vx.Port != int(*lan.VxPort) {
+						log.Error(fmt.Errorf("existing vxlan interface has a different port: %v", vx.Port), fmt.Sprintf("existing vlan interface %v has different config", *lan.VxLANName))
+						needToAdd = true
+					}
 
+				}
+			}
+
+			if needToAdd {
+				LinkDelete(*lan.VxLANName)
+
+				// vxLink, err = CreateVXLANIF(lan, vxDevLink.Attrs().Index, mtu, int(*lan.VxPort))
+				// if err != nil {
+				// 	return fmt.Errorf("failed to create vxlan interface, %w", err)
+				// }
+
+			}
 		}
 		// //attach vxlan to br
 		// err = netlink.LinkSetMaster(vxLink, br)
@@ -177,6 +203,11 @@ func Ensure(macName, vethName string, lan *v1beta1.LANSpec, hostname, macvtapMod
 		if err != nil {
 			return fmt.Errorf("failed to find peer veth %v, %w", peerName, err)
 		}
+		if peerLink.Attrs().MTU != mtu {
+			if err = netlink.LinkSetMTU(peerLink, mtu); err != nil {
+				return fmt.Errorf("failed to set mtu of veth %v to %d, %w", peerName, mtu, err)
+			}
+		}
 		if err = netlink.LinkSetMaster(peerLink, br); err != nil {
 			return fmt.Errorf("failed to set veth %v to master %v, %w", peerName, br.Attrs().Name, err)
 		}
@@ -195,7 +226,7 @@ func Ensure(macName, vethName string, lan *v1beta1.LANSpec, hostname, macvtapMod
 		return -1, err
 	}
 	//add vxlan interface if needed
-	if needToAdd {
+	if needToAdd && !lan.LocalOnly {
 		err := CreateVXLANIF(lan, vxDevLink.Attrs().Index, int(lanNS.Fd()), mtu, int(*lan.VxPort))
 		if err != nil {
 			return -1, fmt.Errorf("failed to create vxlan interface, %w", err)

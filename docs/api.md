@@ -66,13 +66,14 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `ns` _string_ | linux namespace name where LAN bridge, vxlan interfaces live in |  |  |
 | `bridge` _string_ | LAN bridge interface name |  |  |
-| `vxlan` _string_ | LAN VxLAN interface name |  |  |
-| `vni` _integer_ | VxLAN VNI |  |  |
-| `vxlanGrp` _string_ | VxLAN multicast group address |  |  |
+| `vxlan` _string_ | LAN VxLAN interface name, required unless localOnly is true |  |  |
+| `vni` _integer_ | VxLAN VNI, required unless localOnly is true |  |  |
+| `vxlanGrp` _string_ | VxLAN multicast group address, required unless localOnly is true |  |  |
 | `defaultVxlanDev` _string_ | default VxLAN device name if not spcified in vxlanDevMap |  |  |
 | `vxlanDevMap` _object (keys:string, values:string)_ | a map between k8s worker name and its interface name used as the LAN VxLAN interface's device |  |  |
 | `vxlanPort` _integer_ | VxLAN UDP port |  |  |
 | `spokes` _string array_ | A list of spoke name |  |  |
+| `localOnly` _boolean_ | if true, no VxLAN interface is created or attached, all attachments of this LAN must be on the same worker;<br />the LAN MTU is 9978 in this case. | false |  |
 
 
 

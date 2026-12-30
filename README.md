@@ -110,6 +110,7 @@ spec:
 - `bridge` specifies the local bridge interface name, lives in the LAN namespace 
 - `vni` specifies the VNI used for the VXLAN tunnel
 - `vxlanDevMap` list which interface to use as vxlan interface underlying device on the specified host, key is the hostname, value is the interface name; if a host is not listed here, then `defaultVxlanDev` is used
+- `localOnly` (default `false`): if `true`, no VXLAN interface is created or attached, and `vxlan`, `vni`, `vxlanGrp` and the underlying device settings can be omitted; all attachments of the LAN must then be on the same worker, k8slan doesn't enforce pod placement. The MTU of a local only LAN is 9978.
 - `spokes` is a list of veth interface names, one for each connecting pod; in case of kubevirt VM, a macvtap interface is created on top of the veth interface.
 - following values must be unique across all LAN CRs
     - ns

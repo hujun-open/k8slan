@@ -35,7 +35,11 @@ const (
 	DefaultVxGrp  = "FF02:0:0:0:0:0:0:14"
 )
 
+// LocalOnlyMTU is the MTU used for LANs with localOnly set, as there is no VxLAN encapsulation overhead.
+const LocalOnlyMTU = 9978
+
 // LANSpec defines the desired state of LAN
+// +kubebuilder:validation:XValidation:rule="(has(self.localOnly) && self.localOnly) || (has(self.vxlan) && has(self.vni) && has(self.vxlanGrp))",message="vxlan, vni and vxlanGrp are required unless localOnly is true"
 type LANSpec struct {
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
@@ -48,14 +52,14 @@ type LANSpec struct {
 	//LAN bridge interface name
 	// +required
 	BridgeName *string `json:"bridge,omitempty"`
-	//LAN VxLAN interface name
-	// +required
+	//LAN VxLAN interface name, required unless localOnly is true
+	// +optional
 	VxLANName *string `json:"vxlan,omitempty"`
-	//VxLAN VNI
-	// +required
+	//VxLAN VNI, required unless localOnly is true
+	// +optional
 	VNI *int32 `json:"vni,omitempty"`
-	//VxLAN multicast group address
-	// +required
+	//VxLAN multicast group address, required unless localOnly is true
+	// +optional
 	VxLANGrp *string `json:"vxlanGrp,omitempty"`
 	//default VxLAN device name if not spcified in vxlanDevMap
 	// +optional
@@ -69,6 +73,11 @@ type LANSpec struct {
 	//A list of spoke name
 	// +required
 	SpokeList []string `json:"spokes,omitempty"`
+	//if true, no VxLAN interface is created or attached, all attachments of this LAN must be on the same worker;
+	//the LAN MTU is 9978 in this case.
+	// +kubebuilder:default=false
+	// +optional
+	LocalOnly bool `json:"localOnly,omitempty"`
 }
 
 const (
@@ -89,23 +98,27 @@ func (spec *LANSpec) Validate() error {
 	if err := checkInterfaceName(*spec.BridgeName); err != nil {
 		return err
 	}
-	if err := checkInterfaceName(*spec.VxLANName); err != nil {
-		return err
-	}
 
 	if strings.TrimSpace(*spec.NS) == "" {
 		return fmt.Errorf("ns is not specified")
 	}
-
-	if *spec.VNI <= 0 || *spec.VNI > 0xFFFFFF {
-		return fmt.Errorf("invalid vni %d, must be 1..16777215", *spec.VNI)
-	}
-	addr, err := netip.ParseAddr(*spec.VxLANGrp)
-	if err != nil {
-		return fmt.Errorf("%v is not valid address. %w", *spec.VxLANGrp, err)
-	}
-	if !addr.IsMulticast() {
-		return fmt.Errorf("%v is not a multicast address", *spec.VxLANGrp)
+	if !spec.LocalOnly {
+		if spec.VxLANName == nil || spec.VNI == nil || spec.VxLANGrp == nil {
+			return fmt.Errorf("vxlan, vni and vxlanGrp are required unless localOnly is true")
+		}
+		if err := checkInterfaceName(*spec.VxLANName); err != nil {
+			return err
+		}
+		if *spec.VNI <= 0 || *spec.VNI > 0xFFFFFF {
+			return fmt.Errorf("invalid vni %d, must be 1..16777215", *spec.VNI)
+		}
+		addr, err := netip.ParseAddr(*spec.VxLANGrp)
+		if err != nil {
+			return fmt.Errorf("%v is not valid address. %w", *spec.VxLANGrp, err)
+		}
+		if !addr.IsMulticast() {
+			return fmt.Errorf("%v is not a multicast address", *spec.VxLANGrp)
+		}
 	}
 	if len(spec.SpokeList) == 0 || len(spec.SpokeList) > 4095 {
 		return fmt.Errorf("the number of vlan names must be in range of 1..4095")
